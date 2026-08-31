@@ -1,0 +1,126 @@
+{
+  "name": "01 — Daily Governance Scan",
+  "meta": {
+    "description": "فحص يومي 07:00: مغادرون بصلاحيات مفتوحة، حسابات بلا MFA، حسابات خامدة، صلاحيات وكالات أبدية. يرسل تقريرًا واحدًا مُجمّعًا (لا 40 رسالة).",
+    "notes": [
+      "🔴 مبدأ التصميم: تقرير واحد يوميًا وليس تنبيه لكل حساب.",
+      "   التنبيه لكل حساب = 40 رسالة = الفريق يكتم القناة = النظام بلا قيمة.",
+      "🔴 alert_log يمنع تكرار نفس التنبيه: لا نُعيد الإرسال قبل 24 ساعة."
+    ]
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [ { "triggerAtHour": 7, "triggerAtMinute": 0 } ] }
+      },
+      "id": "cron-daily",
+      "name": "كل يوم 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [ -420, 300 ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- استعلام واحد يجمع كل المخاطر المفتوحة مع منع التكرار خلال 24 ساعة\nWITH findings AS (\n  -- 1) بنود المغادرة المفتوحة (يشمل revoked_not_enforced)\n  SELECT o.issue_type      AS finding_type,\n         o.severity,\n         'offb:' || o.issue_type || ':' || coalesce(o.account_id::text,'-')\n                           AS alert_key,\n         o.asset_id, o.platform, o.handle,\n         o.full_name       AS person,\n         o.required_action AS action,\n         o.days_open\n  FROM governance.v_offboarding_open o\n\n  UNION ALL\n\n  -- 2) حسابات حرجة (بلا ملكية/بلا MFA/بريد شخصي)\n  SELECT 'critical_account', 'critical',\n         'crit:' || r.id::text,\n         r.asset_id, r.platform::text, r.handle,\n         coalesce(r.owner_primary,'— بلا مالك —'),\n         'أصلح: ' || array_to_string(r.compliance_flags, ', '),\n         NULL\n  FROM governance.v_critical_risk r\n  WHERE r.health_band = 'critical'\n\n  UNION ALL\n\n  -- 3) صلاحيات وكالات أبدية أو منتهية بلا سحب\n  SELECT 'agency_grant_' || e.condition, e.severity,\n         'agc:' || e.asset_id || ':' || e.email,\n         e.asset_id, e.platform::text, e.handle,\n         e.full_name,\n         'راجع صلاحية ' || e.role || ' (' || e.condition || ')',\n         NULL\n  FROM governance.v_agency_access_expiring e\n\n  UNION ALL\n\n  -- 4) حسابات خامدة عالية القيمة بلا حماية\n  SELECT 'dormant_unprotected', 'high',\n         'dorm:' || d.id::text,\n         d.asset_id, d.platform::text, d.handle,\n         NULL,\n         'خامد ' || d.days_since_post || ' يومًا مع ' || d.followers_count || ' متابع وبلا MFA',\n         d.days_since_post\n  FROM governance.v_dormant_accounts d\n  WHERE d.high_value_unprotected = true\n),\nfresh AS (\n  SELECT f.* FROM findings f\n  WHERE NOT EXISTS (\n    SELECT 1 FROM governance.alert_log al\n    WHERE al.alert_key = f.alert_key\n      AND al.sent_at > now() - interval '24 hours'\n  )\n)\nSELECT * FROM fresh\nORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END,\n         days_open DESC NULLS LAST;",
+        "options": {}
+      },
+      "id": "pg-scan",
+      "name": "استعلم عن المخاطر المفتوحة",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ -200, 300 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $input.all().length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-any",
+      "name": "هل يوجد شيء جديد؟",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [ 20, 300 ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// تجميع النتائج في تقرير واحد مقروء.\n// 🔴 الترتيب مقصود: الأخطر أولًا، لأن أول 3 أسطر هي كل ما سيُقرأ فعلًا.\nconst rows = $input.all().map(i => i.json);\n\nconst LABEL = {\n  revoked_not_enforced:    '🔴 سُحبت في السجل ولم تُنفَّذ على المنصة',\n  open_grant:              '🔴 صلاحية نشطة لشخص مغادر',\n  orphaned_asset:          '⚠️ أصل بلا مالك',\n  departed_personal_email: '🔴 أصل مربوط ببريد شخصي لمغادر',\n  critical_account:        '⚠️ حساب حرج',\n  agency_grant_no_expiry_set:      '🔴 صلاحية وكالة أبدية',\n  agency_grant_expired_not_revoked:'⚠️ صلاحية وكالة منتهية ولم تُسحب',\n  agency_grant_expiring_soon:      'ℹ️ صلاحية وكالة تنتهي قريبًا',\n  dormant_unprotected:     '⚠️ حساب خامد عالي القيمة بلا MFA'\n};\n\nconst groups = {};\nfor (const r of rows) {\n  (groups[r.finding_type] ??= []).push(r);\n}\n\nconst nCrit = rows.filter(r => r.severity === 'critical').length;\nconst nHigh = rows.filter(r => r.severity === 'high').length;\n\nlet md = `*تقرير حوكمة الأصول الرقمية — ${new Date().toISOString().slice(0,10)}*\\n`;\nmd += `\\n🔴 حرج: *${nCrit}*   |   ⚠️ مرتفع: *${nHigh}*   |   الإجمالي: *${rows.length}*\\n`;\n\n// الأخطر أولًا\nconst order = ['revoked_not_enforced','departed_personal_email','open_grant',\n               'agency_grant_no_expiry_set','orphaned_asset','critical_account',\n               'agency_grant_expired_not_revoked','dormant_unprotected',\n               'agency_grant_expiring_soon'];\n\nfor (const key of order) {\n  const g = groups[key];\n  if (!g || !g.length) continue;\n  md += `\\n*${LABEL[key] || key}* (${g.length})\\n`;\n  // أول 5 فقط لكل تصنيف — الباقي في اللوحة\n  for (const r of g.slice(0, 5)) {\n    const who = r.person ? ` — ${r.person}` : '';\n    const age = r.days_open != null ? ` _(${r.days_open}ي)_` : '';\n    md += `• \\`${r.asset_id}\\` ${r.platform}/${r.handle}${who}${age}\\n`;\n    md += `   ↳ ${r.action}\\n`;\n  }\n  if (g.length > 5) md += `   _… و${g.length - 5} أخرى_\\n`;\n}\n\nmd += `\\n<${$env.METABASE_SITE_URL || 'http://10.8.0.1:3000'}|افتح لوحة الحوكمة الكاملة>`;\n\nreturn [{ json: {\n  markdown: md,\n  total: rows.length,\n  critical: nCrit,\n  high: nHigh,\n  // للتسجيل في alert_log\n  keys: rows.map(r => r.alert_key),\n  rows\n}}];"
+      },
+      "id": "build-report",
+      "name": "ابنِ التقرير المُجمّع",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [ 260, 220 ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_SECURITY }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.markdown, mrkdwn: true }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "slack",
+      "name": "أرسل إلى Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [ 500, 220 ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- سجّل ما أُرسل لمنع التكرار غدًا\nINSERT INTO governance.alert_log (alert_key, alert_type, severity, payload)\nSELECT k, 'daily_scan',\n       CASE WHEN k LIKE 'offb:revoked_not_enforced%' OR k LIKE 'offb:departed%'\n            THEN 'critical' ELSE 'high' END,\n       jsonb_build_object('batch_date', current_date)\nFROM unnest($1::text[]) AS k;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($json.keys) }}"
+        }
+      },
+      "id": "log-alerts",
+      "name": "سجّل في alert_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ 740, 220 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- لا مخاطر جديدة: سجّل نبضة حياة.\n-- 🔴 مهم: الصمت الطويل يجب أن يكون مُلاحظًا. لو الـ workflow مات،\n--    عدم وصول رسائل يبدو مثل \"كل شيء بخير\" — وهو ليس كذلك.\nINSERT INTO governance.alert_log (alert_key, alert_type, severity, payload)\nVALUES ('heartbeat:' || current_date, 'daily_scan_clean', 'low',\n        jsonb_build_object('status','no_new_findings','date',current_date))\nON CONFLICT DO NOTHING;",
+        "options": {}
+      },
+      "id": "heartbeat",
+      "name": "نبضة: لا مخاطر جديدة",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ 260, 420 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    }
+  ],
+  "connections": {
+    "كل يوم 07:00":                { "main": [ [ { "node": "استعلم عن المخاطر المفتوحة", "type": "main", "index": 0 } ] ] },
+    "استعلم عن المخاطر المفتوحة":  { "main": [ [ { "node": "هل يوجد شيء جديد؟", "type": "main", "index": 0 } ] ] },
+    "هل يوجد شيء جديد؟": {
+      "main": [
+        [ { "node": "ابنِ التقرير المُجمّع", "type": "main", "index": 0 } ],
+        [ { "node": "نبضة: لا مخاطر جديدة", "type": "main", "index": 0 } ]
+      ]
+    },
+    "ابنِ التقرير المُجمّع": { "main": [ [ { "node": "أرسل إلى Slack", "type": "main", "index": 0 } ] ] },
+    "أرسل إلى Slack":        { "main": [ [ { "node": "سجّل في alert_log", "type": "main", "index": 0 } ] ] }
+  },
+  "settings": { "executionOrder": "v1", "saveDataErrorExecution": "all", "timezone": "Africa/Cairo" },
+  "active": false,
+  "tags": [ { "name": "governance" }, { "name": "daily" } ]
+}

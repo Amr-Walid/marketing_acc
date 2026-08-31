@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% set req = 'dash' %}
+{% block title %}اللوحات المباشرة — {{ cur.name }}{% endblock %}
+
+{% block body %}
+<h1>اللوحات المباشرة</h1>
+<p class="sub">
+  كل بطاقة تحت دي مش صورة ولا HTML مكتوب بيد. الاستعلام بيتقرأ حرفيًا من
+  <code>infra/metabase/dashboards.json</code> وبيتنفّذ الآن على PostgreSQL
+  بمستخدم <code>gov_reader</code> للقراءة فقط. لو استعلام غلط، هتشوف الخطأ الحقيقي
+  مكان الجدول — مش صفحة نضيفة كدّابة.
+</p>
+
+<div class="note">
+  <b>ليه ده مهم؟</b> اللوحة اللي تتفرج عليها في Metabase بتنفّذ نفس الـ SQL بالحرف.
+  فلو البطاقة نجحت هنا، هي هتنجح هناك. والعكس صحيح — ودي هي طريقة اختبار اللوحات
+  قبل تركيبها على السيرفر.
+</div>
+
+<div class="tabs">
+  {% for d in dashboards %}
+    <a href="/dash/{{ d.slug }}" class="{{ 'on' if d.slug == cur.slug }}">{{ d.name }}</a>
+  {% endfor %}
+</div>
+
+<h2 style="margin-top:6px">{{ cur.name }}</h2>
+<p class="sub">{{ cur.description }}</p>
+
+{% if not db_alive %}
+  <div class="note red">
+    <b>القاعدة غير متاحة.</b> شغّل PostgreSQL على المنفذ المضبوط في متغيّرات البيئة
+    (<code>PG_HOST/PG_PORT/PG_DB/PG_USER</code>) ثم حدّث الصفحة.
+  </div>
+{% endif %}
+
+{% set ok_n = cards | selectattr('err', 'none') | list | length %}
+<div class="grid g4" style="margin-bottom:22px">
+  <div class="kpi {{ 'ok' if ok_n == cards|length else 'bad' }}">
+    <div class="k">بطاقات نُفِّذت بنجاح</div>
+    <div class="v">{{ ok_n }}/{{ cards|length }}</div>
+    <div class="n">تنفيذ لحظي · مش مخزَّن</div>
+  </div>
+  <div class="kpi">
+    <div class="k">إجمالي زمن الاستعلامات</div>
+    <div class="v">{{ cards | sum(attribute='ms') }}<span style="font-size:15px">ms</span></div>
+    <div class="n">مجموع {{ cards|length }} استعلام</div>
+  </div>
+  <div class="kpi">
+    <div class="k">مصدر التعريف</div>
+    <div class="v" style="font-size:15px;line-height:2.4">dashboards.json</div>
+    <div class="n"><a href="/code/infra/metabase/dashboards.json">شوف الملف الأصلي</a></div>
+  </div>
+  <div class="kpi">
+    <div class="k">آخر تحديث</div>
+    <div class="v" style="font-size:16px;line-height:2.3">{{ now() }}</div>
+    <div class="n">حدِّث الصفحة = إعادة تنفيذ</div>
+  </div>
+</div>
+
+{% for c in cards %}
+<div class="card" style="margin-bottom:16px">
+  <div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap">
+    <div style="flex:1;min-width:220px">
+      <h3 style="margin:0 0 3px">{{ c.name }}</h3>
+      <div class="small muted mono">{{ c.slug }} · display={{ c.display }} · {{ c.ms }}ms</div>
+    </div>
+    {% if c.err %}
+      <span class="b bad">فشل</span>
+    {% else %}
+      <span class="b ok">{{ c.rows|length }} صف</span>
+    {% endif %}
+    {% if c.alert_worthy %}<span class="b crit">يستحق تنبيهًا</span>{% endif %}
+  </div>
+
+  {% if c._why %}
+    <div class="note" style="margin:12px 0"><b>ليه البطاقة دي موجودة؟</b> {{ c._why }}</div>
+  {% endif %}
+
+  {% if c.err %}
+    <div class="note red">
+      <b>خطأ حقيقي من القاعدة — مش مخفي:</b>
+      <div class="mono" style="margin-top:6px">{{ c.err }}</div>
+    </div>
+  {% elif not c.rows %}
+    <div class="note amber">
+      <b>الاستعلام نجح لكن رجّع صفر صفوف.</b> وده في سياق الحوكمة خبر كويس أحيانًا —
+      يعني مفيش حالات في الفئة دي. الفرق بين "نجح وفاضي" و"فشل" واضح هنا.
+    </div>
+  {% else %}
+    {% if c.display == 'scalar' and c.rows|length == 1 and c.cols|length == 1 %}
+      {% set val = c.rows[0][c.cols[0]] %}
+      <div class="kpi" style="margin-top:12px;max-width:280px">
+        <div class="k">{{ c.cols[0] }}</div>
+        <div class="v">{{ val }}</div>
+      </div>
+    {% else %}
+      <div class="tw" style="margin-top:12px">
+        <table>
+          <thead><tr>{% for col in c.cols %}<th>{{ col }}</th>{% endfor %}</tr></thead>
+          <tbody>
+            {% for r in c.rows %}
+            <tr>
+              {% for col in c.cols %}
+                {% set v = r[col] %}
+                <td class="{{ 'num' if v.__class__.__name__ in ('int','float','Decimal') }}">
+                  {% if v is none %}<span class="muted">—</span>
+                  {% else %}{{ v }}{% endif %}
+                </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  {% endif %}
+
+  <details style="margin-top:12px">
+    <summary style="cursor:pointer;color:var(--fg2);font-size:13.5px;font-weight:500">
+      الاستعلام المُنفَّذ حرفيًا (SQL)
+    </summary>
+    <pre style="margin-top:9px;max-height:340px">{{ c.sql }}</pre>
+  </details>
+</div>
+{% endfor %}
+{% endblock %}

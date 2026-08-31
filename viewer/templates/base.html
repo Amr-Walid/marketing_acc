@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.ico" type="image/svg+xml">
+<title>{% block title %}حوكمة حسابات السوشيال ميديا{% endblock %}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0b0f14; --bg2:#111823; --bg3:#161f2c; --line:#223044;
+  --fg:#e6edf6; --fg2:#9fb0c6; --fg3:#6b7d95;
+  --acc:#3b9dff; --acc2:#1e6fd9;
+  --ok:#2ecc8f; --warn:#f0b429; --bad:#ff5d5d; --crit:#e03131;
+  --mono:'JetBrains Mono',ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);
+  font-family:'IBM Plex Sans Arabic',system-ui,sans-serif;
+  line-height:1.75;font-size:15px;-webkit-font-smoothing:antialiased}
+a{color:var(--acc);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* ---- الهيدر ---- */
+header{position:sticky;top:0;z-index:50;background:rgba(11,15,20,.92);
+  backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.hwrap{max-width:1360px;margin:0 auto;padding:0 20px;
+  display:flex;align-items:center;gap:8px;height:58px}
+.brand{font-weight:700;font-size:16px;color:var(--fg);white-space:nowrap}
+.brand span{color:var(--acc)}
+nav{display:flex;gap:4px;margin-inline-start:auto;flex-wrap:wrap}
+nav a{padding:7px 13px;border-radius:8px;font-size:14px;font-weight:500;
+  color:var(--fg2);transition:.15s}
+nav a:hover{background:var(--bg3);color:var(--fg);text-decoration:none}
+nav a.on{background:var(--acc);color:#fff}
+.dbchip{font-size:11.5px;font-family:var(--mono);padding:4px 9px;border-radius:20px;
+  border:1px solid var(--line);color:var(--fg3);white-space:nowrap}
+.dbchip.up{color:var(--ok);border-color:rgba(46,204,143,.35);background:rgba(46,204,143,.08)}
+.dbchip.down{color:var(--bad);border-color:rgba(255,93,93,.35);background:rgba(255,93,93,.08)}
+
+/* ---- التخطيط ---- */
+.wrap{max-width:1360px;margin:0 auto;padding:26px 20px 80px}
+h1{font-size:27px;font-weight:700;margin:0 0 6px;letter-spacing:-.3px}
+h2{font-size:20px;font-weight:600;margin:30px 0 12px}
+h3{font-size:16.5px;font-weight:600;margin:22px 0 8px}
+.sub{color:var(--fg2);font-size:14.5px;margin-bottom:22px;max-width:900px}
+
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:13px;padding:18px}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(290px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(215px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(168px,1fr))}
+
+/* ---- KPI ---- */
+.kpi{background:var(--bg2);border:1px solid var(--line);border-radius:13px;
+  padding:15px 17px;position:relative;overflow:hidden}
+.kpi::before{content:'';position:absolute;inset-inline-start:0;top:0;bottom:0;width:3px;background:var(--acc)}
+.kpi.ok::before{background:var(--ok)} .kpi.warn::before{background:var(--warn)}
+.kpi.bad::before{background:var(--bad)} .kpi.crit::before{background:var(--crit)}
+.kpi .k{font-size:11.5px;color:var(--fg3);font-weight:500;letter-spacing:.2px}
+.kpi .v{font-size:30px;font-weight:700;line-height:1.25;font-family:var(--mono)}
+.kpi.ok .v{color:var(--ok)} .kpi.warn .v{color:var(--warn)}
+.kpi.bad .v{color:var(--bad)} .kpi.crit .v{color:var(--crit)}
+.kpi .n{font-size:11.5px;color:var(--fg3);margin-top:3px;line-height:1.5}
+
+/* ---- الجداول ---- */
+.tw{overflow:auto;border:1px solid var(--line);border-radius:10px;max-height:520px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{background:var(--bg3);color:var(--fg2);font-weight:600;text-align:right;
+  padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap;
+  position:sticky;top:0;z-index:2;font-size:12.5px}
+td{padding:8px 12px;border-bottom:1px solid rgba(34,48,68,.5);vertical-align:top}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:rgba(59,157,255,.05)}
+td.num{font-family:var(--mono);text-align:left;direction:ltr}
+
+/* ---- شارات ---- */
+.b{display:inline-block;padding:1.5px 8px;border-radius:20px;font-size:11.5px;
+  font-weight:600;white-space:nowrap}
+.b.ok{background:rgba(46,204,143,.15);color:var(--ok)}
+.b.warn{background:rgba(240,180,41,.15);color:var(--warn)}
+.b.bad{background:rgba(255,93,93,.15);color:var(--bad)}
+.b.crit{background:rgba(224,49,49,.2);color:#ff8080}
+.b.info{background:rgba(59,157,255,.15);color:var(--acc)}
+.b.mute{background:var(--bg3);color:var(--fg3)}
+
+/* ---- الكود ---- */
+pre{background:#080c11;border:1px solid var(--line);border-radius:10px;
+  padding:15px;overflow:auto;font-family:var(--mono);font-size:12.5px;
+  line-height:1.75;direction:ltr;text-align:left;max-height:75vh}
+code{font-family:var(--mono);font-size:12.5px}
+:not(pre)>code{background:var(--bg3);padding:1.5px 6px;border-radius:5px;
+  color:#ffd479;direction:ltr;display:inline-block}
+.codehilite .k,.codehilite .kd,.codehilite .kn{color:#ff7b72}
+.codehilite .s,.codehilite .s1,.codehilite .s2,.codehilite .sb{color:#a5d6ff}
+.codehilite .c,.codehilite .c1,.codehilite .cm,.codehilite .ch{color:#8b949e;font-style:italic}
+.codehilite .nf,.codehilite .nb{color:#d2a8ff}
+.codehilite .mi,.codehilite .mf,.codehilite .m{color:#79c0ff}
+.codehilite .nv,.codehilite .vi{color:#ffa657}
+.codehilite .o,.codehilite .ow{color:#ff7b72}
+
+/* ---- تنبيهات ---- */
+.note{border-inline-start:3px solid var(--acc);background:rgba(59,157,255,.07);
+  padding:12px 15px;border-radius:0 10px 10px 0;margin:14px 0;font-size:14px}
+.note.red{border-color:var(--bad);background:rgba(255,93,93,.07)}
+.note.green{border-color:var(--ok);background:rgba(46,204,143,.07)}
+.note.amber{border-color:var(--warn);background:rgba(240,180,41,.07)}
+.note b{color:var(--fg)}
+
+/* ---- أزرار ---- */
+.btn{display:inline-flex;align-items:center;gap:7px;background:var(--acc);color:#fff;
+  border:0;padding:9px 17px;border-radius:9px;font-weight:600;font-size:14px;
+  cursor:pointer;font-family:inherit;transition:.15s}
+.btn:hover{background:var(--acc2);text-decoration:none}
+.btn:disabled{opacity:.5;cursor:wait}
+.btn.g{background:var(--bg3);color:var(--fg);border:1px solid var(--line)}
+.btn.g:hover{background:var(--line)}
+
+/* ---- تبويبات ---- */
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--line);
+  margin-bottom:20px;overflow-x:auto;padding-bottom:1px}
+.tabs a{padding:9px 16px;font-size:14px;font-weight:600;color:var(--fg2);
+  border-bottom:2px solid transparent;white-space:nowrap}
+.tabs a:hover{color:var(--fg);text-decoration:none}
+.tabs a.on{color:var(--acc);border-bottom-color:var(--acc)}
+
+/* ---- محتوى الوثائق ---- */
+.md{max-width:none}
+.md h1{font-size:26px;margin:0 0 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.md h2{font-size:20.5px;margin:34px 0 12px;padding-bottom:7px;border-bottom:1px solid var(--line)}
+.md h3{font-size:17px;margin:26px 0 9px;color:#cfe0f5}
+.md h4{font-size:15px;margin:20px 0 7px;color:var(--fg2)}
+.md p{margin:11px 0}
+.md ul,.md ol{margin:11px 0;padding-inline-start:26px}
+.md li{margin:5px 0}
+.md table{margin:16px 0;border:1px solid var(--line);border-radius:9px;
+  overflow:hidden;display:table;width:100%;font-size:13.5px}
+.md th{background:var(--bg3);position:static}
+.md blockquote{border-inline-start:3px solid var(--acc);
+  background:rgba(59,157,255,.06);padding:11px 15px;margin:14px 0;
+  border-radius:0 9px 9px 0;color:var(--fg2)}
+.md blockquote p{margin:5px 0}
+.md hr{border:0;border-top:1px solid var(--line);margin:26px 0}
+.md pre{margin:14px 0}
+.md img{max-width:100%;border-radius:9px}
+.md a{border-bottom:1px dotted rgba(59,157,255,.4)}
+
+/* ---- الشريط الجانبي ---- */
+.two{display:grid;grid-template-columns:260px 1fr;gap:24px;align-items:start}
+.side{position:sticky;top:78px;max-height:calc(100vh-100px);overflow:auto;
+  background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:13px}
+.side h4{font-size:11.5px;color:var(--fg3);text-transform:uppercase;
+  letter-spacing:.7px;margin:0 0 9px;font-weight:600}
+.side a{display:block;padding:6px 10px;border-radius:7px;font-size:13.5px;
+  color:var(--fg2);margin-bottom:1px;line-height:1.5}
+.side a:hover{background:var(--bg3);color:var(--fg);text-decoration:none}
+.side a.on{background:var(--acc);color:#fff}
+.side .toc ul{list-style:none;padding-inline-start:11px;margin:0}
+.side .toc a{padding:4px 8px;font-size:12.5px}
+.side .toc>ul{padding:0}
+
+@media(max-width:900px){
+  .two{grid-template-columns:1fr}
+  .side{position:static;max-height:none}
+  .hwrap{height:auto;padding:10px 16px;flex-wrap:wrap}
+  nav{margin-inline-start:0;width:100%}
+}
+.mono{font-family:var(--mono);font-size:12.5px;direction:ltr;text-align:left}
+.muted{color:var(--fg3)}
+.small{font-size:12.5px}
+.term{background:#050809;border:1px solid var(--line);border-radius:10px;
+  padding:14px;font-family:var(--mono);font-size:12.5px;line-height:1.85;
+  direction:ltr;text-align:left;max-height:460px;overflow:auto;white-space:pre-wrap}
+.term .g{color:var(--ok)} .term .r{color:var(--bad)}
+.term .y{color:var(--warn)} .term .b{color:var(--acc);background:none;padding:0}
+.spin{display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,.3);
+  border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header><div class="hwrap">
+  <div class="brand">حوكمة <span>السوشيال ميديا</span></div>
+  <nav>
+    <a href="/"        class="{{ 'on' if req=='home' }}">الرئيسية</a>
+    <a href="/dash"    class="{{ 'on' if req=='dash' }}">اللوحات المباشرة</a>
+    <a href="/verify"  class="{{ 'on' if req=='verify' }}">التحقّق الحيّ</a>
+    <a href="/explore" class="{{ 'on' if req=='explore' }}">استكشاف SQL</a>
+    <a href="/code"    class="{{ 'on' if req=='code' }}">الكود</a>
+    <a href="/doc/00-الملخص-التنفيذي.md" class="{{ 'on' if req=='doc' }}">الوثائق</a>
+  </nav>
+  {% if db_alive is defined %}
+    <span class="dbchip {{ 'up' if db_alive else 'down' }}">
+      {{ 'PostgreSQL ● متصل' if db_alive else 'القاعدة ● غير متاحة' }}
+    </span>
+  {% endif %}
+</div></header>
+<div class="wrap">{% block body %}{% endblock %}</div>
+</body>
+</html>

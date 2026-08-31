@@ -1,0 +1,137 @@
+# ==============================================================================
+#  Caddyfile — Reverse Proxy + SSL تلقائي
+# ==============================================================================
+#  مبدأ التصميم: خدمتان فقط مكشوفتان للإنترنت العام، وكلٌّ لسبب إجباري:
+#
+#   1) Mixpost   → لازم يكون عامًا لأن OAuth callbacks من Meta/LinkedIn/TikTok/
+#                  Google بتضرب على redirect_uri عام. لا بديل.
+#   2) Vaultwarden → لازم يكون عامًا لو الفريق بيستخدم تطبيقات الموبايل/الإضافات
+#                  من خارج الشبكة. لو الفريق كله جوّه الـ VPN، شيله من هنا.
+#
+#  كل الباقي (NocoDB / n8n UI / Metabase / Kuma) على 127.0.0.1 والوصول عبر VPN.
+#  ملاحظة: مسارات webhook الخاصة بـ n8n فقط مكشوفة (مش الـ UI) — لأن المنصات
+#  والأدوات الخارجية تحتاج تضرب عليها.
+# ==============================================================================
+
+{
+	email {$ACME_EMAIL}
+	# احترام حدود Let's Encrypt: لا تُفعّل staging إلا وقت التجارب
+	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+	servers {
+		trusted_proxies static private_ranges
+	}
+	admin localhost:2019
+}
+
+# رؤوس أمنية مشتركة
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options    "nosniff"
+		X-Frame-Options           "DENY"
+		Referrer-Policy           "strict-origin-when-cross-origin"
+		Permissions-Policy        "geolocation=(), microphone=(), camera=()"
+		-Server
+		-X-Powered-By
+	}
+}
+
+# تسجيل موحّد
+(logging) {
+	log {
+		output file /data/access-{args[0]}.log {
+			roll_size     50MiB
+			roll_keep     10
+			roll_keep_for 720h
+		}
+		format json
+	}
+}
+
+# ------------------------------------------------------------------------------
+# Mixpost — النشر والجدولة (عام: مطلوب لـ OAuth callbacks)
+# ------------------------------------------------------------------------------
+{$MIXPOST_DOMAIN} {
+	import security_headers
+	import logging mixpost
+
+	encode zstd gzip
+
+	# WebSocket الخاص بـ Reverb (التحديثات الحيّة)
+	@reverb {
+		path /app/*
+		path /apps/*
+	}
+	handle @reverb {
+		reverse_proxy mixpost:8080 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	reverse_proxy mixpost:80 {
+		header_up Host              {host}
+		header_up X-Real-IP         {remote_host}
+		header_up X-Forwarded-For   {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		health_uri /
+		health_interval 30s
+		health_timeout  5s
+	}
+}
+
+# ------------------------------------------------------------------------------
+# Vaultwarden — مدير الأسرار
+# ------------------------------------------------------------------------------
+{$VAULTWARDEN_DOMAIN} {
+	import security_headers
+	import logging vaultwarden
+
+	encode zstd gzip
+
+	# 🔴 لوحة /admin مقيّدة بشبكة الإدارة فقط، حتى لو التوكن اتسرّب
+	@admin path /admin*
+	handle @admin {
+		@blocked not remote_ip {$ADMIN_ALLOWED_CIDR}
+		respond @blocked "Not Found" 404
+		reverse_proxy vaultwarden:80
+	}
+
+	# WebSocket للمزامنة الفورية
+	@ws {
+		path /notifications/hub
+		header Connection *Upgrade*
+		header Upgrade    websocket
+	}
+	handle @ws {
+		reverse_proxy vaultwarden:3012
+	}
+
+	reverse_proxy vaultwarden:80 {
+		header_up X-Real-IP {remote_host}
+	}
+}
+
+# ------------------------------------------------------------------------------
+# n8n — مسارات الـ webhook فقط. الـ UI محجوب تمامًا عن الإنترنت.
+# ------------------------------------------------------------------------------
+{$N8N_WEBHOOK_DOMAIN} {
+	import security_headers
+	import logging n8n
+
+	@webhooks {
+		path /webhook/*
+		path /webhook-test/*
+		path /webhook-waiting/*
+	}
+	handle @webhooks {
+		reverse_proxy n8n:5678 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# أي محاولة للوصول للـ UI من الإنترنت → 404 (مش 403، لا نكشف وجود الخدمة)
+	handle {
+		respond "Not Found" 404
+	}
+}

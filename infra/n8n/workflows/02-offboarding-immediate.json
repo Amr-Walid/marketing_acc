@@ -1,0 +1,131 @@
+{
+  "name": "02 — Offboarding Immediate Response",
+  "meta": {
+    "description": "يُستدعى لحظة تسجيل مغادرة موظف (webhook من HR). يولّد قائمة مهام يدوية على المنصات مقسّمة حسب المنصة، ويوثّقها في Slack + Email.",
+    "notes": [
+      "🔴 هذا الـ workflow لا يسحب صلاحيات من المنصات — لا أحد يستطيع ذلك تلقائيًا.",
+      "   Meta/LinkedIn/TikTok لا توفّر APIs لإزالة أدمن من صفحة أو حساب.",
+      "   ما يفعله: يحوّل المغادرة إلى قائمة مهام مُسمّاة بمالك ومهلة 24 ساعة.",
+      "🔴 الاستدعاء: POST /webhook/offboarding",
+      "   Body: { \"email\": \"karim@company.com\", \"departure_date\": \"2026-09-15\" }",
+      "   Header: X-HR-Token (يُضبط في credential باسم HR Webhook Token)"
+    ]
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "offboarding",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "hook",
+      "name": "Webhook مغادرة",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [ -460, 300 ],
+      "credentials": { "httpHeaderAuth": { "id": "HR_HOOK", "name": "HR Webhook Token" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- تحديث حالة الشخص. الـ trigger في القاعدة (cascade_departure) سيسحب\n-- الصلاحيات في السجل فقط، ويولّد صف alert_log مع قائمة المهام على المنصات.\n-- 🔴 platform_revoked_at يبقى NULL — لأن أحدًا لم يدخل فيسبوك بعد.\nUPDATE governance.people\n   SET employment_status = 'departed',\n       departed_on       = coalesce($2::date, current_date)\n WHERE email = $1::citext\nRETURNING id, full_name, email, departed_on;",
+        "options": {
+          "queryReplacement": "={{ $json.body.email }},={{ $json.body.departure_date }}"
+        }
+      },
+      "id": "mark-departed",
+      "name": "سجّل المغادرة",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ -220, 300 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- كل ما يحتاج تنفيذًا يدويًا على المنصات لهذا الشخص.\n-- يشمل: صلاحيات لم تُنفَّذ، أصول بلا مالك، أصول ببريد شخصي.\nSELECT o.issue_type, o.severity, o.asset_id, o.platform, o.handle,\n       o.detail, o.required_action, o.days_open,\n       -- مَن ينفّذ: المالك الاحتياطي إن وُجد، وإلا مدير IT\n       coalesce(ob.full_name, 'IT Manager') AS assignee,\n       coalesce(ob.email, $2)               AS assignee_email,\n       a.vaultwarden_item_id\nFROM governance.v_offboarding_open o\nJOIN governance.accounts a      ON a.id = o.account_id\nLEFT JOIN governance.people ob  ON ob.id = a.owner_backup_id\nWHERE o.email = $1::citext\nORDER BY CASE o.issue_type\n           WHEN 'departed_personal_email' THEN 1\n           WHEN 'revoked_not_enforced'    THEN 2\n           WHEN 'open_grant'              THEN 3\n           WHEN 'orphaned_asset'          THEN 4\n           ELSE 5 END,\n         o.platform;",
+        "options": {
+          "queryReplacement": "={{ $('Webhook مغادرة').item.json.body.email }},={{ $env.GOVERNANCE_ALERT_EMAIL }}"
+        }
+      },
+      "id": "get-tasks",
+      "name": "اجمع المهام المطلوبة",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ 20, 300 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// بناء قائمة مهام تنفيذية مرقّمة، مقسّمة حسب المنصة.\n// السبب في التقسيم: مَن سينفّذ يفتح منصة واحدة في المرة ويُنجز كل مهامها،\n// ولا يتنقّل بين 5 تبويبات. هذا يقلّل زمن التنفيذ ونسبة النسيان.\nconst tasks  = $input.all().map(i => i.json).filter(t => t.asset_id);\nconst person = $('سجّل المغادرة').first().json;\n\nif (!person || !person.email) {\n  return [{ json: {\n    markdown: `⚠️ *لم يُعثر على الموظف في السجل.*\\nالبريد المُرسل غير موجود في جدول people — راجع تكامل HR.`,\n    task_count: 0, has_critical: false,\n    person_name: 'غير معروف', person_email: '-'\n  }}];\n}\n\nif (!tasks.length) {\n  return [{ json: {\n    markdown: `✅ *مغادرة ${person.full_name}* (\\`${person.email}\\`)\\nلا توجد صلاحيات نشطة ولا أصول مرتبطة. لا حاجة لإجراء.`,\n    task_count: 0, has_critical: false,\n    person_name: person.full_name, person_email: person.email\n  }}];\n}\n\nconst byPlatform = {};\nfor (const t of tasks) (byPlatform[t.platform] ??= []).push(t);\n\nconst critical = tasks.filter(t => t.severity === 'critical');\n\nlet md  = `🚨 *إجراء عاجل — مغادرة ${person.full_name}*\\n`;\nmd += `البريد: \\`${person.email}\\`  |  تاريخ المغادرة: ${person.departed_on}\\n`;\nmd += `\\n*${tasks.length} مهمة* على *${Object.keys(byPlatform).length} منصة*`;\nmd += ` — منها *${critical.length} حرجة*\\n`;\nmd += `\\n⏱️ المهلة: *24 ساعة*.\\n`;\n\nlet n = 1;\nfor (const [platform, list] of Object.entries(byPlatform)) {\n  md += `\\n━━━ *${platform.toUpperCase()}* ━━━\\n`;\n  for (const t of list) {\n    const mark = t.severity === 'critical' ? '🔴' : '⚠️';\n    md += `${mark} *${n++}.* \\`${t.asset_id}\\` @${t.handle}\\n`;\n    md += `      ${t.required_action}\\n`;\n    md += `      _المسؤول: ${t.assignee}_\\n`;\n    if (t.vaultwarden_item_id) {\n      md += `      🔑 بيانات الدخول في Vaultwarden: \\`${t.vaultwarden_item_id}\\`\\n`;\n    }\n  }\n}\n\nmd += `\\n*بعد التنفيذ على كل منصة:* املأ \\`platform_revoked_at\\` و\\`platform_revoke_evidence\\``;\nmd += ` في NocoDB — وإلا يبقى البند مفتوحًا ويظهر في تقرير الحوكمة كل صباح.`;\n\nreturn [{ json: {\n  markdown: md,\n  task_count: tasks.length,\n  has_critical: critical.length > 0,\n  person_email: person.email,\n  person_name: person.full_name\n}}];"
+      },
+      "id": "build-tasks",
+      "name": "ابنِ قائمة المهام",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [ 260, 300 ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_SECURITY }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.markdown, mrkdwn: true }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "slack-urgent",
+      "name": "Slack عاجل",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [ 500, 200 ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $env.GOVERNANCE_ALERT_EMAIL }}",
+        "subject": "=🚨 مغادرة {{ $json.person_name }} — {{ $json.task_count }} مهمة تحتاج تنفيذًا",
+        "emailFormat": "text",
+        "text": "={{ $json.markdown }}",
+        "options": {}
+      },
+      "id": "email-urgent",
+      "name": "Email موثّق",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [ 500, 400 ],
+      "credentials": { "smtp": { "id": "SMTP_MAIN", "name": "SMTP" } },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, person: $('ابنِ قائمة المهام').first().json.person_name, tasks: $('ابنِ قائمة المهام').first().json.task_count }) }}",
+        "options": {}
+      },
+      "id": "respond",
+      "name": "استجب لـ HR",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [ 740, 300 ]
+    }
+  ],
+  "connections": {
+    "Webhook مغادرة":       { "main": [ [ { "node": "سجّل المغادرة", "type": "main", "index": 0 } ] ] },
+    "سجّل المغادرة":        { "main": [ [ { "node": "اجمع المهام المطلوبة", "type": "main", "index": 0 } ] ] },
+    "اجمع المهام المطلوبة": { "main": [ [ { "node": "ابنِ قائمة المهام", "type": "main", "index": 0 } ] ] },
+    "ابنِ قائمة المهام": {
+      "main": [ [
+        { "node": "Slack عاجل", "type": "main", "index": 0 },
+        { "node": "Email موثّق", "type": "main", "index": 0 }
+      ] ]
+    },
+    "Slack عاجل": { "main": [ [ { "node": "استجب لـ HR", "type": "main", "index": 0 } ] ] }
+  },
+  "settings": { "executionOrder": "v1", "saveDataErrorExecution": "all", "timezone": "Africa/Cairo" },
+  "active": false,
+  "tags": [ { "name": "governance" }, { "name": "offboarding" }, { "name": "critical" } ]
+}
