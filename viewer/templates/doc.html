@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% set req = 'doc' %}
+{% block title %}{{ title }}{% endblock %}
+
+{% block body %}
+<div class="two">
+  <aside class="side">
+    <h4>الوثائق ({{ docs|length }})</h4>
+    {% for d in docs %}
+      <a href="/doc/{{ d.name }}" class="{{ 'on' if d.name == name }}"
+         title="{{ d.title }} · {{ d.lines }} سطر · {{ d.kb }}KB">
+        <span class="mono" style="opacity:.6">{{ d.num }}</span> {{ d.title[:44] }}
+      </a>
+    {% endfor %}
+
+    {% if toc %}
+      <h4 style="margin-top:18px">في هذه الوثيقة</h4>
+      <div class="toc">{{ toc | safe }}</div>
+    {% endif %}
+  </aside>
+
+  <main>
+    <div class="card" style="margin-bottom:18px;padding:13px 17px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="b info mono">{{ name }}</span>
+        <span class="small muted">تُقرأ من القرص لحظيًا وتُحوَّل من Markdown</span>
+        <span style="margin-inline-start:auto;display:flex;gap:7px">
+          {% if prev_d %}<a class="btn g" href="/doc/{{ prev_d.name }}">→ {{ prev_d.num }}</a>{% endif %}
+          {% if next_d %}<a class="btn g" href="/doc/{{ next_d.name }}">{{ next_d.num }} ←</a>{% endif %}
+        </span>
+      </div>
+    </div>
+
+    <div class="md">{{ body | safe }}</div>
+
+    <div style="display:flex;gap:9px;margin-top:34px;padding-top:20px;
+                border-top:1px solid var(--line);flex-wrap:wrap">
+      {% if prev_d %}
+        <a class="btn g" href="/doc/{{ prev_d.name }}">→ السابق: {{ prev_d.title[:40] }}</a>
+      {% endif %}
+      {% if next_d %}
+        <a class="btn" href="/doc/{{ next_d.name }}">التالي: {{ next_d.title[:40] }} ←</a>
+      {% endif %}
+    </div>
+  </main>
+</div>
+{% endblock %}

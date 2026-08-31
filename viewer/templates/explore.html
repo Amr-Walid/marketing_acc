@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% set req = 'explore' %}
+{% block title %}استكشاف SQL{% endblock %}
+
+{% block body %}
+<div class="two">
+  <aside class="side">
+    <h4>العروض ({{ views|length }})</h4>
+    {% for v in views %}
+      <a href="#" onclick="setSql('SELECT * FROM governance.{{ v }} LIMIT 50');return false"
+         class="mono" style="font-size:12px">{{ v }}</a>
+    {% endfor %}
+
+    <h4 style="margin-top:16px">الجداول ({{ tables|length }})</h4>
+    {% for t in tables %}
+      <a href="#" onclick="setSql('SELECT * FROM governance.{{ t }} LIMIT 50');return false"
+         class="mono" style="font-size:12px">{{ t }}</a>
+    {% endfor %}
+
+    <h4 style="margin-top:16px">استعلامات جاهزة</h4>
+    <a href="#" onclick="setSql(PRESETS.kpi);return false">كل مؤشرات الحوكمة</a>
+    <a href="#" onclick="setSql(PRESETS.crit);return false">الحسابات الحرجة</a>
+    <a href="#" onclick="setSql(PRESETS.gap);return false">إلغاءات لم تُنفَّذ على المنصّة</a>
+    <a href="#" onclick="setSql(PRESETS.enums);return false">كل الأنواع المُعرَّفة (enums)</a>
+    <a href="#" onclick="setSql(PRESETS.trig);return false">تريجرات الحماية الموجودة</a>
+    <a href="#" onclick="setSql(PRESETS.priv);return false">صلاحيات gov_reader فعليًا</a>
+  </aside>
+
+  <main>
+    <h1>استكشاف SQL</h1>
+    <p class="sub">
+      اكتب أي استعلام قراءة ونفّذه على نفس القاعدة اللي اللوحات بتقرأ منها. الغرض إنك
+      تتحقّق بنفسك من أي رقم شفته في أي صفحة، بدل ما تاخده على كلامي.
+    </p>
+
+    <div class="note red">
+      <b>ثلاث طبقات تمنع الكتابة، والترتيب مقصود:</b>
+      (1) مستخدم <code>gov_reader</code> ما عندهوش صلاحية كتابة من الأصل على مستوى
+      PostgreSQL — <b>ودي الطبقة الحقيقية</b>؛
+      (2) المعاملة نفسها <code>READ ONLY</code> على مستوى الجلسة؛
+      (3) قائمة كلمات ممنوعة في التطبيق.
+      الطبقة 3 هي الأضعف وأسهل خدعة — لكنها موجودة كدفاع في العمق، مش كبديل.
+      عايز تتأكد؟ جرّب <code>DELETE FROM governance.accounts</code> وشوف الرفض.
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <textarea id="sql" spellcheck="false"
+        style="width:100%;height:150px;background:#080c11;color:#e6edf6;
+               border:1px solid var(--line);border-radius:9px;padding:13px;
+               font-family:var(--mono);font-size:13px;direction:ltr;text-align:left;
+               line-height:1.7;resize:vertical"
+      >SELECT * FROM governance.v_governance_kpi;</textarea>
+      <div style="display:flex;align-items:center;gap:9px;margin-top:11px;flex-wrap:wrap">
+        <button class="btn" id="go" onclick="runSql()"><span id="sp"></span> نفّذ (Ctrl+Enter)</button>
+        <button class="btn g" onclick="setSql('DELETE FROM governance.accounts;')">
+          جرّب استعلامًا ممنوعًا
+        </button>
+        <span id="st" class="small muted"></span>
+      </div>
+    </div>
+
+    <div id="res" style="margin-top:16px"></div>
+  </main>
+</div>
+
+<script>
+const PRESETS = {
+  kpi:  'SELECT * FROM governance.v_governance_kpi;',
+  crit: 'SELECT asset_id, platform, health_score, risk_flags\n  FROM governance.v_critical_risk\n ORDER BY health_score ASC;',
+  gap:  "SELECT * FROM governance.v_offboarding_open LIMIT 50;",
+  enums:'SELECT t.typname AS enum_name,\n       string_agg(e.enumlabel, \\' | \\' ORDER BY e.enumsortorder) AS values\n  FROM pg_type t\n  JOIN pg_enum e ON e.enumtypid = t.oid\n  JOIN pg_namespace n ON n.oid = t.typnamespace\n WHERE n.nspname = \\'governance\\'\n GROUP BY 1 ORDER BY 1;',
+  trig: 'SELECT c.relname AS table_name, t.tgname AS trigger_name\n  FROM pg_trigger t\n  JOIN pg_class c ON c.oid = t.tgrelid\n  JOIN pg_namespace n ON n.oid = c.relnamespace\n WHERE n.nspname = \\'governance\\' AND NOT t.tgisinternal\n ORDER BY 1, 2;',
+  priv: "SELECT table_name, string_agg(privilege_type, ', ' ORDER BY privilege_type) AS privs\n  FROM information_schema.role_table_grants\n WHERE grantee = 'gov_reader' AND table_schema = 'governance'\n GROUP BY 1 ORDER BY 1;"
+};
+
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function setSql(s){ document.getElementById('sql').value = s; document.getElementById('sql').focus(); }
+
+async function runSql(){
+  const sql = document.getElementById('sql').value.trim();
+  const btn = document.getElementById('go');
+  const sp  = document.getElementById('sp');
+  const st  = document.getElementById('st');
+  const res = document.getElementById('res');
+  if (!sql) return;
+
+  btn.disabled = true; sp.className = 'spin';
+  st.textContent = 'جارٍ التنفيذ…'; st.style.color = 'var(--fg2)';
+
+  try {
+    const r = await fetch('/api/sql', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({sql})
+    });
+    const d = await r.json();
+
+    if (d.err){
+      res.innerHTML = '<div class="note red"><b>القاعدة رفضت الاستعلام — والرسالة أصلية:</b>'
+                    + '<div class="mono" style="margin-top:6px">'+esc(d.err)+'</div></div>';
+      st.textContent = '❌ مرفوض'; st.style.color = 'var(--bad)';
+      return;
+    }
+    if (!d.rows.length){
+      res.innerHTML = '<div class="note amber">نجح الاستعلام ورجّع صفر صفوف.</div>';
+      st.textContent = '✅ 0 صف · '+d.ms+'ms'; st.style.color = 'var(--ok)';
+      return;
+    }
+
+    let h = '<div class="tw"><table><thead><tr>';
+    d.cols.forEach(c => h += '<th>'+esc(c)+'</th>');
+    h += '</tr></thead><tbody>';
+    d.rows.forEach(row => {
+      h += '<tr>';
+      d.cols.forEach(c => {
+        const v = row[c];
+        h += (v === null || v === undefined)
+           ? '<td><span class="muted">—</span></td>'
+           : '<td class="'+(typeof v === 'number' ? 'num' : '')+'">'+esc(v)+'</td>';
+      });
+      h += '</tr>';
+    });
+    h += '</tbody></table></div>';
+    res.innerHTML = h;
+    st.textContent = '✅ '+d.n+' صف · '+d.ms+'ms'; st.style.color = 'var(--ok)';
+  } catch(e){
+    res.innerHTML = '<div class="note red">فشل الاتصال: '+esc(e.message)+'</div>';
+    st.textContent = '❌ خطأ شبكة'; st.style.color = 'var(--bad)';
+  } finally {
+    btn.disabled = false; sp.className = '';
+  }
+}
+
+document.getElementById('sql').addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter'){ e.preventDefault(); runSql(); }
+});
+</script>
+{% endblock %}

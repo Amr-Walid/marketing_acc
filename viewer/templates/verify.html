@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% set req = 'verify' %}
+{% block title %}التحقّق الحيّ{% endblock %}
+
+{% block body %}
+<h1>التحقّق الحيّ</h1>
+<p class="sub">
+  الصفحة دي مش تقرير. كل زرار تحت بينفّذ الفحص فعليًا على السيرفر لحظة الضغط —
+  يستدعي <code>psql</code>، يشغّل <code>bash -n</code>، ينفّذ SQL، ويحاول يكسر
+  تريجرات الحماية عمدًا. المخرجات اللي هتشوفها هي المخرجات الخام من الأدوات نفسها.
+</p>
+
+<div class="note red">
+  <b>الفحص الأهم:</b> «تريجرات الحماية» بيحاول يحذف من سجل التدقيق، يحذف حسابًا،
+  وينشر محتوى بلا إثبات نشر. النجاح المطلوب هنا هو <b>الفشل</b> — لازم القاعدة ترفض
+  الثلاثة. لو واحد منهم عدّى، فده ثقب حوكمة حقيقي والصفحة هتقول كده بالأحمر.
+</div>
+
+<div class="grid g2" style="margin-top:20px">
+  {% set checks = [
+    ('dashboards', 'استعلامات اللوحات (14 بطاقة)',
+     'ينفّذ كل استعلام في dashboards.json على القاعدة بمستخدم القراءة فقط، ويعرض عدد الصفوف وزمن التنفيذ لكل بطاقة.'),
+    ('governance', 'تأكيدات الحوكمة (99-test-governance.sql)',
+     'يشغّل ملف اختبارات الحوكمة كامل عبر psql بصلاحيات كاملة، ويرجّع نتيجة كل تأكيد.'),
+    ('readonly', 'إثبات صلاحية القراءة فقط',
+     'يحاول DELETE بمستخدم gov_reader — المفروض يُرفض على مستوى القاعدة — ثم يحاول SELECT المفروض ينجح.'),
+    ('triggers', 'تريجرات الحماية — محاولة كسر فعلية',
+     'ثلاث محاولات تخريب حقيقية: حذف من audit_log، حذف حساب، نشر بلا published_url. الثلاثة لازم تُمنع.'),
+    ('scripts', 'صياغة السكربتات + الاختبار الذاتي',
+     'bash -n على 4 سكربتات، ast.parse على ملفَّي Python، ثم --self-test لسكربت WireGuard كاملًا.'),
+    ('workflows', 'سيناريوهات n8n',
+     'يشغّل validate-workflows.py على ملفات سيناريوهات n8n الثلاثة للتحقّق من بنيتها وربط عُقدها.')
+  ] %}
+
+  {% for kind, label, why in checks %}
+    <div class="card">
+      <h3 style="margin:0 0 6px">{{ label }}</h3>
+      <div class="small" style="color:var(--fg2);margin-bottom:12px">{{ why }}</div>
+      <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
+        <button class="btn" id="btn-{{ kind }}" onclick="runCheck('{{ kind }}')">
+          <span id="sp-{{ kind }}"></span> شغّل الفحص
+        </button>
+        <span id="st-{{ kind }}" class="small muted">لم يُشغَّل بعد</span>
+      </div>
+      <div class="term" id="out-{{ kind }}" style="display:none;margin-top:12px"></div>
+    </div>
+  {% endfor %}
+</div>
+
+<div class="card" style="margin-top:20px">
+  <h3 style="margin:0 0 8px">شغّل الكل بالتتابع</h3>
+  <div class="small" style="color:var(--fg2);margin-bottom:12px">
+    بالتتابع مش بالتوازي — عن قصد. الفحوصات بتشارك نفس قاعدة البيانات ونفس ذاكرة
+    السيرفر، والتوازي هيخلّي فشل ناتج عن ضغط الموارد يتلبّس فشلًا منطقيًا.
+  </div>
+  <button class="btn g" id="btn-all" onclick="runAll()">شغّل الفحوصات الستة</button>
+  <span id="st-all" class="small muted" style="margin-inline-start:9px"></span>
+</div>
+
+<script>
+const KINDS = ['dashboards','governance','readonly','triggers','scripts','workflows'];
+
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+// تلوين الأسطر: علامة النجاح خضراء، الفشل حمراء، العناوين زرقاء.
+function paint(line){
+  const e = esc(line);
+  if (line.includes('❌') || /\b(FAIL|ERROR)\b/.test(line)) return '<span class="r">'+e+'</span>';
+  if (line.includes('✅') || /\bPASS\b/.test(line))          return '<span class="g">'+e+'</span>';
+  if (line.trim().startsWith('──'))                          return '<span class="b">'+e+'</span>';
+  if (line.includes('NOTICE') || line.includes('WARNING'))    return '<span class="y">'+e+'</span>';
+  return e;
+}
+
+async function runCheck(kind){
+  const btn = document.getElementById('btn-'+kind);
+  const sp  = document.getElementById('sp-'+kind);
+  const st  = document.getElementById('st-'+kind);
+  const out = document.getElementById('out-'+kind);
+
+  btn.disabled = true;
+  sp.className = 'spin';
+  st.textContent = 'جارٍ التنفيذ على السيرفر…';
+  st.className = 'small muted';
+  out.style.display = 'block';
+  out.innerHTML = 'تشغيل…';
+
+  try {
+    const r = await fetch('/api/verify/'+kind);
+    const d = await r.json();
+    out.innerHTML = (d.lines || []).map(paint).join('\n') || '(لا مخرجات)';
+    st.textContent = (d.ok ? '✅ نجح' : '❌ فشل') + ' · ' + (d.summary||'') + ' · ' + (d.ms||0) + 'ms';
+    st.className = 'small ' + (d.ok ? 'mono' : 'mono');
+    st.style.color = d.ok ? 'var(--ok)' : 'var(--bad)';
+    return !!d.ok;
+  } catch(e) {
+    out.innerHTML = '<span class="r">فشل الاتصال بالسيرفر: '+esc(e.message)+'</span>';
+    st.textContent = '❌ خطأ شبكة';
+    st.style.color = 'var(--bad)';
+    return false;
+  } finally {
+    btn.disabled = false;
+    sp.className = '';
+  }
+}
+
+async function runAll(){
+  const b = document.getElementById('btn-all');
+  const s = document.getElementById('st-all');
+  b.disabled = true;
+  let ok = 0;
+  for (let i = 0; i < KINDS.length; i++){
+    s.textContent = 'جارٍ ('+(i+1)+'/'+KINDS.length+'): '+KINDS[i];
+    s.style.color = 'var(--fg2)';
+    if (await runCheck(KINDS[i])) ok++;
+  }
+  s.textContent = 'انتهى — نجح '+ok+' من '+KINDS.length;
+  s.style.color = ok === KINDS.length ? 'var(--ok)' : 'var(--bad)';
+  b.disabled = false;
+}
+</script>
+{% endblock %}

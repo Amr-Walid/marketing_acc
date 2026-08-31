@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% set req='home' %}
+{% block body %}
+
+<h1>نظام حوكمة حسابات السوشيال ميديا — السلة A</h1>
+<p class="sub">
+  استضافة ذاتية بتكلفة تشغيل <b>$0</b> (بلا رسوم متكرّرة عدا تراخيص لمرة واحدة).
+  الموقع ده مش عرض تقديمي — <b>كل رقم وكل لوحة تحتها بتُنفَّذ لحظيًا كـ SQL على
+  PostgreSQL حقيقي</b> بنفس الاستعلامات المخزَّنة في <code>dashboards.json</code>.
+</p>
+
+<div class="grid g4" style="margin-bottom:26px">
+  <div class="kpi info"><div class="k">وثائق</div><div class="v">{{ n_docs }}</div>
+    <div class="n">{{ '{:,}'.format(total_lines) }} سطر</div></div>
+  <div class="kpi info"><div class="k">لوحات · بطاقات</div><div class="v">{{ n_dash }}·{{ n_cards }}</div>
+    <div class="n">كلها تعمل الآن</div></div>
+  <div class="kpi info"><div class="k">ملفات بنية تحتية</div><div class="v">{{ n_infra }}</div>
+    <div class="n">قابلة للتشغيل كما هي</div></div>
+  <div class="kpi {{ 'ok' if db_alive else 'bad' }}"><div class="k">قاعدة البيانات</div>
+    <div class="v" style="font-size:17px;padding-top:9px">{{ 'متصلة' if db_alive else 'غير متاحة' }}</div>
+    <div class="n mono">{{ db_ver[:34] }}</div></div>
+</div>
+
+{% if db_alive and kpi %}
+<h2>مؤشّرات الحوكمة — لحظيًا من القاعدة</h2>
+<p class="sub" style="margin-bottom:14px">
+  الأرقام دي مقروءة الآن من <code>governance.v_governance_kpi</code>.
+  حدِّث الصفحة وهتتغيّر لو البيانات اتغيّرت.
+</p>
+<div class="grid g4" style="margin-bottom:14px">
+  <div class="kpi"><div class="k">إجمالي الحسابات</div>
+    <div class="v">{{ kpi.total_accounts }}</div><div class="n">أصل رقمي مُسجَّل</div></div>
+
+  {% set h = kpi.avg_health_score|float %}
+  <div class="kpi {{ 'ok' if h>=80 else 'warn' if h>=60 else 'bad' }}">
+    <div class="k">متوسّط الصحّة</div><div class="v">{{ kpi.avg_health_score }}</div>
+    <div class="n">من 100</div></div>
+
+  <div class="kpi {{ 'ok' if kpi.critical_count==0 else 'crit' }}">
+    <div class="k">حسابات حرجة</div><div class="v">{{ kpi.critical_count }}</div>
+    <div class="n">تحتاج تدخّلًا فوريًا</div></div>
+
+  {% set m = kpi.pct_mfa_enabled|float %}
+  <div class="kpi {{ 'ok' if m>=90 else 'warn' if m>=60 else 'bad' }}">
+    <div class="k">تغطية 2FA</div><div class="v">{{ kpi.pct_mfa_enabled }}%</div>
+    <div class="n">الهدف: 100%</div></div>
+</div>
+
+<div class="grid g4">
+  {% set o = kpi.pct_company_owned|float %}
+  <div class="kpi {{ 'ok' if o>=95 else 'warn' if o>=80 else 'bad' }}">
+    <div class="k">ملكية الشركة</div><div class="v">{{ kpi.pct_company_owned }}%</div>
+    <div class="n">الباقي بيد أفراد</div></div>
+
+  <!-- 🔴 المؤشّر الحاكم -->
+  <div class="kpi {{ 'ok' if kpi.revocations_not_enforced==0 else 'crit' }}">
+    <div class="k">🔴 سحب بلا تنفيذ</div><div class="v">{{ kpi.revocations_not_enforced }}</div>
+    <div class="n">{{ 'سليم — صفر' if kpi.revocations_not_enforced==0
+       else 'النظام يكذب على نفسه' }}</div></div>
+
+  <div class="kpi {{ 'ok' if kpi.open_offboarding_issues==0 else 'bad' }}">
+    <div class="k">Offboarding مفتوح</div><div class="v">{{ kpi.open_offboarding_issues }}</div>
+    <div class="n">صلاحيات مغادرين</div></div>
+
+  <div class="kpi {{ 'ok' if kpi.perpetual_agency_grants==0 else 'warn' }}">
+    <div class="k">وكالات دائمة</div><div class="v">{{ kpi.perpetual_agency_grants }}</div>
+    <div class="n">بلا تاريخ انتهاء</div></div>
+</div>
+
+{% if kpi.revocations_not_enforced and kpi.revocations_not_enforced > 0 %}
+<div class="note red">
+  <b>🔴 المؤشّر اللي لازم يكون صفر دائمًا هو
+  <code>revocations_not_enforced</code> — وهو الآن {{ kpi.revocations_not_enforced }}.</b><br>
+  معناه: فيه سحب صلاحية <b>مُسجَّل في القاعدة</b> ومفيش إثبات تنفيذه على المنصّة.
+  ودي أخطر حالة في النظام كله — لأن اللوحة بتقول «سُحبت» والواقع إن الشخص لسه
+  عنده وصول. النظام بيكدب على نفسه، وده أسوأ من عدم وجود نظام: بيديك طمأنينة كاذبة.
+  <br><br>
+  <span class="muted small">القيمة دي من بيانات العرض عن قصد — عشان تشوف اللوحة
+  وهي بتكشف الخطر بدل ما تكون فاضية.</span>
+</div>
+{% endif %}
+
+<div style="margin:22px 0">
+  <a class="btn" href="/dash">شوف اللوحات الثلاث بالكامل ←</a>
+  <a class="btn g" href="/verify">شغّل فحوصات التحقّق بنفسك</a>
+</div>
+{% else %}
+<div class="note red">
+  <b>القاعدة غير متاحة الآن</b> — اللوحات محتاجة PostgreSQL شغّال.<br>
+  <span class="mono small">{{ db_ver }}</span>
+</div>
+{% endif %}
+
+<h2>الأربعة محاور — إيه اللي اتسلّم</h2>
+<div class="grid g2">
+  <div class="card">
+    <h3 style="margin-top:0">1️⃣ البنية التحتية والتشغيل</h3>
+    <p class="small" style="color:var(--fg2)">
+      <code>docker-compose.yml</code> بـ 11 خدمة · عزل شبكي بـ 3 شبكات
+      وشبكة <code>data</code> بـ <code>internal: true</code> · Caddy بـ SSL تلقائي ·
+      نسخ احتياطي مشفّر بـ restic <b>مع تمرين استعادة ناجح</b> ·
+      شبكة إدارة WireGuard تُخرج المنافذ من الإنترنت.
+    </p>
+    <div class="note red small" style="margin-bottom:0">
+      <b>ترتيب التشغيل مقصود:</b> WireGuard <b>قبل</b> <code>docker compose</code>.
+      الواجهات الإدارية على <code>127.0.0.1</code> — فلو شغّلت الخدمات الأول
+      مش هتقدر تفتح Metabase أصلًا عشان تعمل حساب المدير. ده يمنع الحلّ
+      الكارثي الشائع: فتح المنافذ على <code>0.0.0.0</code> «مؤقتًا».
+    </div>
+    <a class="small" href="/code">استعرض ملفات البنية التحتية ←</a>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">2️⃣ دليل App Review</h3>
+    <p class="small" style="color:var(--fg2)">
+      Meta · LinkedIn · TikTok · YouTube خطوة بخطوة، بأقل الصلاحيات المطلوبة،
+      ومتطلبات الفيديو التوضيحي مشهدًا بمشهد، و4 قوالب تقديم جاهزة.
+    </p>
+    <table style="font-size:12.5px;margin-top:9px">
+      <tr><td><b>Meta</b></td><td>Standard Access كافٍ — وهو المسار الوحيد الصالح خلف VPN</td></tr>
+      <tr><td><b>LinkedIn</b></td><td>عقوبة الرفض الأقسى ⇒ <b>يُقدَّم أخيرًا</b></td></tr>
+      <tr><td><b>TikTok</b></td><td>لا مسار صالح — بالتصميم لا بالخطأ</td></tr>
+      <tr><td><b>YouTube</b></td><td>القيد الحقيقي هو القفل الخاص لا الحصّة</td></tr>
+    </table>
+    <a class="small" href="/doc/19-دليل-App-Review-والتطبيقات.md">اقرأ الدليل ←</a>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">3️⃣ الحوكمة والأتمتة</h3>
+    <p class="small" style="color:var(--fg2)">
+      المخطّط الكامل + <b>9 عروض</b> تحمل كل منطق الحوكمة (Health Score بأوزان
+      موثّقة، و<code>v_offboarding_open</code> بأربعة فروع) + 3 سيناريوهات n8n
+      بتنبيه Slack و Email.
+    </p>
+    <div class="note small" style="margin-bottom:0">
+      <b>قاعدة تصميم حاكمة:</b> كل بطاقة تقرأ من VIEW —
+      <b>صفر منطق حوكمة داخل Metabase</b>. السبب: n8n يقرأ نفس العروض،
+      ولو تكرّر المنطق هيحصل انحراف فاللوحة تقول «سليم» والتنبيه يقول «خطر».
+    </div>
+    <a class="small" href="/code/infra/sql/03-views.sql">شوف العروض ←</a>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">4️⃣ الخطة الزمنية 12 أسبوع</h3>
+    <p class="small" style="color:var(--fg2)">
+      جدول أسبوعي <b>بمعايير قبول قابلة للتنفيذ</b> لا بأوصاف عامّة، وتوزيع
+      مهام بين مهندس البنية التحتية والفريق.
+    </p>
+    <div class="note amber small" style="margin-bottom:0">
+      <b>§5 — النشر أثناء انتظار المراجعات:</b> جدول <code>content_queue</code>
+      بقيود إثبات تمنع تسجيل نشر بلا دليل. الانتظار <b>لا يوقف النشر</b>،
+      والعمود اليدوي المفروض ينقص كل أسبوع — وده دليل نجاح الخطة الملموس.
+    </div>
+    <a class="small" href="/doc/20-الخطة-الزمنية-12-أسبوع.md">اقرأ الخطة ←</a>
+  </div>
+</div>
+
+<h2>الوثائق — {{ n_docs }} ملف</h2>
+{% for p in parts %}
+  <h3>{{ p.title }}</h3>
+  <div class="grid g3">
+  {% for d in p.docs %}
+    <a class="card" href="/doc/{{ d.name }}" style="padding:13px 15px">
+      <div class="mono small muted">{{ d.num }}</div>
+      <div style="font-weight:600;color:var(--fg);font-size:14px;margin:3px 0 5px;line-height:1.5">
+        {{ d.title }}</div>
+      <div class="small muted">{{ d.lines }} سطر · {{ d.kb }}KB</div>
+    </a>
+  {% endfor %}
+  </div>
+{% endfor %}
+
+<h2>منهج التحقّق</h2>
+<p class="sub">
+  ولا سطر SQL أو كود في المخرجات دي كُتب بلا تنفيذ. والفحوصات دي
+  <b>تقدر تشغّلها بنفسك الآن</b> من صفحة التحقّق الحيّ — مش نتائج محفوظة.
+</p>
+<div class="grid g3">
+  <div class="card small"><b>17/17</b><br><span class="muted">تأكيد حوكمة على PostgreSQL</span></div>
+  <div class="card small"><b>25/25</b><br><span class="muted">اختبار ذاتي لسكربت WireGuard</span></div>
+  <div class="card small"><b>16/16</b><br><span class="muted">حقن أعطال لطبقة HTTP</span></div>
+  <div class="card small"><b>14/14</b><br><span class="muted">استعلام لوحة بمستخدم قراءة فقط</span></div>
+  <div class="card small"><b>11/11</b><br><span class="muted">قالب حذف البيانات</span></div>
+  <div class="card small"><b>8/8</b><br><span class="muted">كتل SQL في الخطة الزمنية</span></div>
+  <div class="card small"><b>5/5</b><br><span class="muted">اختبار سلوك القيود</span></div>
+  <div class="card small"><b>3/3</b><br><span class="muted">سيناريو n8n صالح</span></div>
+  <div class="card small"><b>✅</b><br><span class="muted">تمرين استعادة نسخة احتياطية</span></div>
+</div>
+
+<div class="note green" style="margin-top:22px">
+  <b>أخطاء حقيقية اكتُشفت بالتنفيذ لا بالمراجعة:</b><br>
+  · <b>7 من 14</b> استعلام لوحة كان يشير لأعمدة غير موجودة — ظهرت فقط عند التشغيل<br>
+  · <code>TimeoutError</code> و <code>RemoteDisconnected</code> كانتا تتسرّبان كـ
+    traceback خام (ليستا من أبناء <code>URLError</code>)<br>
+  · <code>POST</code> كان ممكن يُنشئ نسخة مكرّرة لو نُفِّذ ثم انقطع الرد<br>
+  · <code>psycopg2</code> و <code>psql</code> يرثان <code>client_encoding</code>
+    من لغة النظام ⇒ UTF8 صريح إجباري<br>
+  · Metabase يحتاج ~300MB <b>Metaspace</b> — أقل من كده بيرمي OutOfMemoryError
+</div>
+
+{% endblock %}

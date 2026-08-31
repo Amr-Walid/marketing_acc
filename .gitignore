@@ -1,0 +1,11 @@
+# أسرار — لا تُرفع أبدًا
+infra/.env
+infra/**/.env
+*.pem
+*.key
+
+# نواتج تشغيل
+infra/backup/staging/
+*.log
+__pycache__/
+*.pyc

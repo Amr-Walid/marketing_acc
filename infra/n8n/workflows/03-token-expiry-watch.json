@@ -1,0 +1,107 @@
+{
+  "name": "03 — Token Expiry & App Review Watch",
+  "meta": {
+    "description": "يراقب انتهاء توكنات OAuth وحالة مراجعات المنصات. يمنع أخطر فشل تشغيلي: توقّف النشر فجأة لأن توكن انتهى بصمت.",
+    "notes": [
+      "🔴 لماذا هذا حرج: توكن Meta طويل الأجل يدوم ~60 يومًا.",
+      "   لو انتهى بلا تنبيه، الجدولة تفشل بصمت والمحتوى لا يُنشر — وتكتشف",
+      "   ذلك من العميل لا من النظام.",
+      "🔴 يراقب أيضًا platform_apps: تطبيق عالق في المراجعة 20+ يومًا يحتاج متابعة."
+    ]
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [ { "triggerAtHour": 8, "triggerAtMinute": 30 } ] }
+      },
+      "id": "cron",
+      "name": "كل يوم 08:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [ -420, 300 ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- 1) توكنات على وشك الانتهاء أو منتهية\nWITH tokens AS (\n  SELECT 'token' AS kind,\n         CASE\n           WHEN a.token_expires_at < now() THEN 'critical'\n           WHEN a.token_expires_at < now() + interval '3 days' THEN 'critical'\n           WHEN a.token_expires_at < now() + interval '7 days' THEN 'high'\n           ELSE 'medium'\n         END AS severity,\n         a.asset_id, a.platform::text, a.handle,\n         a.token_expires_at AS due_at,\n         EXTRACT(DAY FROM a.token_expires_at - now())::int AS days_left,\n         CASE WHEN a.token_expires_at < now()\n              THEN '🔴 التوكن منتهٍ — النشر متوقّف الآن. أعد الربط فورًا.'\n              ELSE 'أعد ربط الحساب في Mixpost قبل ' ||\n                   to_char(a.token_expires_at,'YYYY-MM-DD')\n         END AS action,\n         'tok:' || a.id::text || ':' || to_char(a.token_expires_at,'YYYYMMDD') AS alert_key\n  FROM governance.accounts a\n  WHERE a.is_api_connected = true\n    AND a.token_expires_at IS NOT NULL\n    AND a.token_expires_at < now() + interval '14 days'\n    AND a.status <> 'archived'\n),\n-- 2) تطبيقات عالقة في المراجعة\napps AS (\n  SELECT 'app_review' AS kind,\n         CASE WHEN pa.submitted_at < now() - interval '30 days' THEN 'critical'\n              WHEN pa.submitted_at < now() - interval '21 days' THEN 'high'\n              ELSE 'medium' END AS severity,\n         pa.app_name AS asset_id, pa.platform::text, pa.review_status AS handle,\n         pa.submitted_at AS due_at,\n         -EXTRACT(DAY FROM now() - pa.submitted_at)::int AS days_left,\n         'مراجعة معلّقة ' || EXTRACT(DAY FROM now() - pa.submitted_at)::int ||\n           ' يومًا. ' || coalesce(pa.next_action,'تابع مع دعم المنصة.') AS action,\n         'app:' || pa.id::text || ':' || pa.review_status AS alert_key\n  FROM governance.platform_apps pa\n  WHERE pa.review_status IN ('submitted','in_review')\n    AND pa.submitted_at < now() - interval '14 days'\n\n  UNION ALL\n\n  -- 3) تطبيقات مرفوضة تحتاج إعادة تقديم\n  SELECT 'app_rejected', 'critical',\n         pa.app_name, pa.platform::text, pa.review_status,\n         pa.decided_at,\n         -EXTRACT(DAY FROM now() - pa.decided_at)::int,\n         '🔴 مرفوض (المحاولة ' || pa.rejection_count || '): ' ||\n           coalesce(pa.rejection_reason,'بلا سبب مسجّل') ||\n           ' — راجع docs/19 §2 قبل إعادة التقديم.',\n         'apprej:' || pa.id::text || ':' || pa.rejection_count::text\n  FROM governance.platform_apps pa\n  WHERE pa.review_status = 'rejected'\n)\nSELECT * FROM (SELECT * FROM tokens UNION ALL SELECT * FROM apps) x\nWHERE NOT EXISTS (\n  SELECT 1 FROM governance.alert_log al\n  WHERE al.alert_key = x.alert_key\n    AND al.sent_at > now() - interval '48 hours'\n)\nORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END, days_left;",
+        "options": {}
+      },
+      "id": "query",
+      "name": "افحص التوكنات والمراجعات",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ -180, 300 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $input.all().filter(i => i.json.asset_id).length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-any",
+      "name": "يوجد شيء؟",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [ 60, 300 ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.asset_id);\n\nconst expired  = rows.filter(r => r.kind === 'token' && r.days_left < 0);\nconst expiring = rows.filter(r => r.kind === 'token' && r.days_left >= 0);\nconst stuck    = rows.filter(r => r.kind === 'app_review');\nconst rejected = rows.filter(r => r.kind === 'app_rejected');\n\nlet md = `*مراقبة التوكنات والمراجعات — ${new Date().toISOString().slice(0,10)}*\\n`;\n\nif (expired.length) {\n  md += `\\n🔴 *توكنات منتهية — النشر متوقّف على ${expired.length} حساب*\\n`;\n  for (const r of expired) {\n    md += `• \\`${r.asset_id}\\` ${r.platform}/@${r.handle} — منتهٍ منذ ${Math.abs(r.days_left)} يومًا\\n`;\n  }\n  md += `_↳ أعد الربط من Mixpost → Accounts → Reconnect_\\n`;\n}\n\nif (expiring.length) {\n  md += `\\n⏳ *توكنات تنتهي قريبًا (${expiring.length})*\\n`;\n  for (const r of expiring) {\n    const icon = r.days_left <= 3 ? '🔴' : r.days_left <= 7 ? '⚠️' : 'ℹ️';\n    md += `${icon} \\`${r.asset_id}\\` ${r.platform}/@${r.handle} — بعد *${r.days_left}* يوم\\n`;\n  }\n}\n\nif (rejected.length) {\n  md += `\\n🔴 *مراجعات مرفوضة (${rejected.length})*\\n`;\n  for (const r of rejected) {\n    md += `• *${r.asset_id}* (${r.platform})\\n   ↳ ${r.action}\\n`;\n  }\n}\n\nif (stuck.length) {\n  md += `\\n⏱️ *مراجعات عالقة (${stuck.length})*\\n`;\n  for (const r of stuck) {\n    md += `• *${r.asset_id}* (${r.platform}) — ${r.handle}\\n   ↳ ${r.action}\\n`;\n  }\n}\n\nreturn [{ json: {\n  markdown: md,\n  keys: rows.map(r => r.alert_key),\n  has_expired: expired.length > 0,\n  total: rows.length\n}}];"
+      },
+      "id": "build",
+      "name": "ابنِ التقرير",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [ 300, 220 ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_SECURITY }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.markdown, mrkdwn: true }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "slack",
+      "name": "أرسل إلى Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [ 540, 220 ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO governance.alert_log (alert_key, alert_type, severity, payload)\nSELECT k, 'token_and_review_watch', 'high',\n       jsonb_build_object('batch_date', current_date)\nFROM unnest($1::text[]) AS k;",
+        "options": { "queryReplacement": "={{ JSON.stringify($json.keys) }}" }
+      },
+      "id": "log",
+      "name": "سجّل في alert_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [ 780, 220 ],
+      "credentials": { "postgres": { "id": "GOV_PG", "name": "Governance Postgres" } }
+    }
+  ],
+  "connections": {
+    "كل يوم 08:30":              { "main": [ [ { "node": "افحص التوكنات والمراجعات", "type": "main", "index": 0 } ] ] },
+    "افحص التوكنات والمراجعات":  { "main": [ [ { "node": "يوجد شيء؟", "type": "main", "index": 0 } ] ] },
+    "يوجد شيء؟":                 { "main": [ [ { "node": "ابنِ التقرير", "type": "main", "index": 0 } ], [] ] },
+    "ابنِ التقرير":              { "main": [ [ { "node": "أرسل إلى Slack", "type": "main", "index": 0 } ] ] },
+    "أرسل إلى Slack":            { "main": [ [ { "node": "سجّل في alert_log", "type": "main", "index": 0 } ] ] }
+  },
+  "settings": { "executionOrder": "v1", "saveDataErrorExecution": "all", "timezone": "Africa/Cairo" },
+  "active": false,
+  "tags": [ { "name": "governance" }, { "name": "operations" } ]
+}

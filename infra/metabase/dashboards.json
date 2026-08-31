@@ -1,0 +1,258 @@
+{
+  "_readme": [
+    "تعريف لوحات Metabase — يُطبَّق بـ scripts/metabase-provision.py",
+    "",
+    "🔴 ليه ملف JSON وسكربت، ولا نستخدم ميزة Serialization الرسمية؟",
+    "   لأن Serialization (أوامر export/import و /api/ee/serialization) حصرية",
+    "   لخطط Pro و Enterprise. النص الحرفي من التوثيق:",
+    "     \"Serialization is only available on Pro and Enterprise plans",
+    "      (both self-hosted and on Metabase Cloud).\"",
+    "   ونحن على Metabase OSS ($0). فالطريق الوحيد المتاح هو REST API العادي:",
+    "     POST /api/database · POST /api/card · PUT /api/dashboard/:id",
+    "   الملف ده هو 'مصدر الحقيقة' للوحات، مُتتبَّع في git، ويُعاد تطبيقه",
+    "   على أي تنصيب جديد بأمر واحد — وهو ما تفعله Serialization للمدفوعين.",
+    "",
+    "🔴 قاعدة تصميم حاكمة: كل بطاقة تقرأ من VIEW في 03-views.sql.",
+    "   ولا بطاقة واحدة فيها منطق حوكمة (شروط، أوزان، عتبات) داخل Metabase.",
+    "   السبب: n8n والتنبيهات تقرأ نفس الـ Views. لو المنطق اتكرّر في",
+    "   Metabase، هيحصل انحراف: اللوحة تقول 'سليم' والتنبيه يقول 'خطر'.",
+    "   عايز تعدّل عتبة؟ عدّل الـ VIEW — واللوحة والتنبيه يتغيّروا معًا."
+  ],
+  "database": {
+    "name": "Governance (PostgreSQL)",
+    "engine": "postgres",
+    "schema_filter": "governance",
+    "_note": "بيانات الاتصال تُقرأ من متغيّرات البيئة، لا تُكتب هنا أبدًا"
+  },
+  "collection": {
+    "name": "حوكمة السوشيال ميديا",
+    "description": "لوحات المخاطر والمؤشرات — مُولّدة آليًا من infra/metabase/dashboards.json. لا تعدّل يدويًا؛ التعديل اليدوي بيتشال في أول إعادة تطبيق."
+  },
+  "dashboards": [
+    {
+      "slug": "exec",
+      "name": "1 · اللوحة التنفيذية",
+      "description": "الصورة الكاملة في شاشة واحدة. للإدارة والمراجعة الشهرية. مصدر كل رقم: governance.v_governance_kpi",
+      "cards": [
+        {
+          "slug": "kpi_mfa",
+          "name": "نسبة الحسابات بـ 2FA",
+          "display": "scalar",
+          "row": 0,
+          "col": 0,
+          "size_x": 6,
+          "size_y": 3,
+          "sql": "SELECT pct_mfa_enabled AS \"2FA %\" FROM governance.v_governance_kpi",
+          "viz": {
+            "scalar.suffix": "%",
+            "column_settings": {
+              "[\"name\",\"2FA %\"]": {
+                "show_mini_bar": false
+              }
+            }
+          },
+          "_why": "الهدف 100%. أي رقم أقل = حسابات قابلة للاختراق بكلمة سر مسروقة."
+        },
+        {
+          "slug": "kpi_owned",
+          "name": "نسبة الملكية المؤسسية",
+          "display": "scalar",
+          "row": 0,
+          "col": 6,
+          "size_x": 6,
+          "size_y": 3,
+          "sql": "SELECT pct_company_owned AS \"ملكية مؤسسية %\" FROM governance.v_governance_kpi",
+          "viz": {
+            "scalar.suffix": "%"
+          },
+          "_why": "أخطر مؤشر في النظام. الحساب غير المملوك للشركة ليس أصلًا — هو أصل لموظّف."
+        },
+        {
+          "slug": "kpi_enforcement_gap",
+          "name": "🔴 سحب صلاحيات لم يُنفَّذ على المنصة",
+          "display": "scalar",
+          "row": 0,
+          "col": 12,
+          "size_x": 6,
+          "size_y": 3,
+          "sql": "SELECT revocations_not_enforced AS \"فجوة التنفيذ\" FROM governance.v_governance_kpi",
+          "viz": {
+            "scalar.field": "فجوة التنفيذ",
+            "column_settings": {
+              "[\"name\",\"فجوة التنفيذ\"]": {
+                "show_mini_bar": false
+              }
+            }
+          },
+          "_why": "لازم صفر دائمًا. أي رقم أكبر = القاعدة تقول 'مسحوبة' والشخص لسه أدمن فعلي على المنصة. النظام بيكدب على نفسه.",
+          "alert_worthy": true
+        },
+        {
+          "slug": "kpi_offboarding",
+          "name": "حالات مغادرة مفتوحة",
+          "display": "scalar",
+          "row": 0,
+          "col": 18,
+          "size_x": 6,
+          "size_y": 3,
+          "sql": "SELECT open_offboarding_issues AS \"مغادرة مفتوحة\" FROM governance.v_governance_kpi",
+          "viz": {},
+          "_why": "كل رقم هنا = شخص غادر ولسه له وصول، أو أصل بلا مالك."
+        },
+        {
+          "slug": "health_bands",
+          "name": "توزيع صحّة الأصول",
+          "display": "bar",
+          "row": 3,
+          "col": 0,
+          "size_x": 12,
+          "size_y": 6,
+          "sql": "SELECT health_band AS \"الفئة\", count(*) AS \"عدد الحسابات\"\nFROM governance.v_account_health\nGROUP BY health_band\nORDER BY CASE health_band WHEN 'critical' THEN 1 WHEN 'at_risk' THEN 2 ELSE 3 END",
+          "viz": {
+            "graph.dimensions": [
+              "الفئة"
+            ],
+            "graph.metrics": [
+              "عدد الحسابات"
+            ],
+            "graph.show_values": true
+          },
+          "_why": "الترتيب مقصود: critical أولًا. الرسم يقرأ من اليسار، والعين تروح للأخطر."
+        },
+        {
+          "slug": "apps_status",
+          "name": "حالة تطبيقات المنصات (App Review)",
+          "display": "table",
+          "row": 3,
+          "col": 12,
+          "size_x": 12,
+          "size_y": 6,
+          "sql": "SELECT platform AS \"المنصة\", app_name AS \"التطبيق\",\n       review_status AS \"الحالة\",\n       array_to_string(requested_scopes, ', ') AS \"الصلاحيات المطلوبة\",\n       submitted_at::date AS \"تاريخ التقديم\",\n       CASE WHEN review_status IN ('submitted','in_review') AND submitted_at IS NOT NULL\n            THEN (now()::date - submitted_at::date)::text || ' يوم'\n            ELSE '—' END AS \"مدة الانتظار\",\n       rejection_count AS \"مرات الرفض\",\n       next_action AS \"الخطوة التالية\"\nFROM governance.platform_apps\nORDER BY CASE review_status\n           WHEN 'rejected' THEN 1 WHEN 'in_review' THEN 2\n           WHEN 'submitted' THEN 3 WHEN 'approved' THEN 4 ELSE 5 END",
+          "viz": {},
+          "_why": "'مدة الانتظار' هي العمود المهم: تقديم واقف 30+ يوم = محتاج متابعة، لا صبر."
+        }
+      ]
+    },
+    {
+      "slug": "risk",
+      "name": "2 · لوحة المخاطر العملياتية",
+      "description": "شغل يومي لمسؤول الحوكمة. كل صف = إجراء مطلوب، لا معلومة للقراءة.",
+      "cards": [
+        {
+          "slug": "critical_now",
+          "name": "🔴 يحتاج تدخّلًا الآن",
+          "display": "table",
+          "row": 0,
+          "col": 0,
+          "size_x": 24,
+          "size_y": 7,
+          "sql": "SELECT asset_id AS \"كود الأصل\", bu_code AS \"الوحدة\", platform AS \"المنصة\",\n       handle AS \"الحساب\", health_score AS \"الصحّة\",\n       array_to_string(compliance_flags, ', ') AS \"أسباب الخطر\",\n       owner_primary AS \"المالك\"\nFROM governance.v_critical_risk\nORDER BY fix_priority ASC, health_score ASC",
+          "viz": {
+            "table.column_widths": []
+          },
+          "_why": "أعلى اللوحة عن قصد. لو الجدول ده فاضي، باقي اللوحة مجرد متابعة."
+        },
+        {
+          "slug": "offboarding_open",
+          "name": "مغادرة مفتوحة — مصنّفة",
+          "display": "table",
+          "row": 7,
+          "col": 0,
+          "size_x": 14,
+          "size_y": 7,
+          "sql": "SELECT issue_type AS \"نوع المشكلة\", severity AS \"الخطورة\",\n       full_name AS \"الشخص\", asset_id AS \"الأصل\",\n       platform AS \"المنصة\", detail AS \"التفصيل\",\n       days_open AS \"يوم مفتوح\", required_action AS \"الإجراء المطلوب\"\nFROM governance.v_offboarding_open\nORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END,\n         days_open DESC NULLS LAST",
+          "viz": {},
+          "_why": "الـ View بيفصل 4 حالات مختلفة لا يجب خلطها — أخطرها 'قرار سحب بلا تنفيذ'."
+        },
+        {
+          "slug": "agency_perpetual",
+          "name": "صلاحيات أطراف خارجية (أبدية أو منتهية)",
+          "display": "table",
+          "row": 7,
+          "col": 14,
+          "size_x": 10,
+          "size_y": 7,
+          "sql": "SELECT full_name AS \"الشخص/الوكالة\", asset_id AS \"الأصل\",\n       platform AS \"المنصة\", role AS \"الدور\",\n       condition AS \"الحالة\", expires_at::date AS \"ينتهي\"\nFROM governance.v_agency_access_expiring\nORDER BY CASE severity WHEN 'critical' THEN 1 ELSE 2 END, expires_at NULLS FIRST",
+          "viz": {},
+          "_why": "'no_expiry_set' = وكالة سابقة لسه عندها مفاتيح حساباتك. أخطر من انتهاء صلاحية."
+        },
+        {
+          "slug": "dormant",
+          "name": "حسابات خامدة — خطر انتحال الهوية",
+          "display": "table",
+          "row": 14,
+          "col": 0,
+          "size_x": 24,
+          "size_y": 6,
+          "sql": "SELECT asset_id AS \"الأصل\", bu_code AS \"الوحدة\", platform AS \"المنصة\",\n       handle AS \"الحساب\", followers_count AS \"المتابعون\",\n       days_since_post AS \"يوم بلا نشر\", dormancy_band AS \"فئة الخمول\",\n       high_value_unprotected AS \"🔴 قيمة عالية بلا حماية\"\nFROM governance.v_dormant_accounts\nORDER BY high_value_unprotected DESC, followers_count DESC",
+          "viz": {},
+          "_why": "الترتيب: الخامد + متابعون كثيرون + بلا 2FA أولًا. ده الهدف الأجذب لمنتحل الهوية."
+        }
+      ]
+    },
+    {
+      "slug": "rollout",
+      "name": "3 · لوحة التنفيذ (12 أسبوع)",
+      "description": "متابعة الخطة الزمنية والطابور اليدوي. مرتبطة بـ docs/20.",
+      "cards": [
+        {
+          "slug": "rollout_progress",
+          "name": "تقدّم الأسابيع",
+          "display": "table",
+          "row": 0,
+          "col": 0,
+          "size_x": 12,
+          "size_y": 7,
+          "sql": "SELECT week_no AS \"الأسبوع\", week_state AS \"الحالة\",\n       total AS \"إجمالي المهام\", done AS \"منجَز\",\n       blocking_open AS \"حرج مفتوح\", pct_done AS \"% إنجاز\"\nFROM governance.v_rollout_progress\nORDER BY week_no",
+          "viz": {},
+          "_why": "week_state = '🔴 متعطّل' يعني مهمة حاجزة فايتة موعدها. مش تحذير — توقّف."
+        },
+        {
+          "slug": "manual_overdue",
+          "name": "طابور يدوي متأخّر",
+          "display": "table",
+          "row": 0,
+          "col": 12,
+          "size_x": 12,
+          "size_y": 7,
+          "sql": "SELECT assignee AS \"المسؤول\", platform AS \"المنصة\",\n       handle AS \"الحساب\", scheduled_for AS \"موعد النشر\",\n       hours_late AS \"ساعات التأخير\", severity AS \"الخطورة\"\nFROM governance.v_manual_overdue\nORDER BY hours_late DESC",
+          "viz": {},
+          "_why": "أثناء انتظار موافقات الـ API، ده الجدول اللي يمنع تعطّل النشر بلا ما حد يلاحظ."
+        },
+        {
+          "slug": "queue_by_mode",
+          "name": "الطابور: يدوي مقابل آلي",
+          "display": "bar",
+          "row": 7,
+          "col": 0,
+          "size_x": 12,
+          "size_y": 6,
+          "sql": "SELECT a.platform AS \"المنصة\", q.publish_mode AS \"نمط النشر\", count(*) AS \"عدد\"\nFROM governance.content_queue q\nJOIN governance.accounts a ON a.id = q.account_id\nWHERE q.scheduled_for >= now() - interval '30 days'\nGROUP BY a.platform, q.publish_mode\nORDER BY a.platform",
+          "viz": {
+            "graph.dimensions": [
+              "المنصة",
+              "نمط النشر"
+            ],
+            "graph.metrics": [
+              "عدد"
+            ],
+            "stackable.stack_type": "stacked"
+          },
+          "_why": "الرسم ده هو دليل نجاح الخطة: العمود اليدوي المفروض ينقص كل أسبوع، لا يثبت."
+        },
+        {
+          "slug": "publish_proof",
+          "name": "إثبات النشر (آخر 14 يوم)",
+          "display": "table",
+          "row": 7,
+          "col": 12,
+          "size_x": 12,
+          "size_y": 6,
+          "sql": "SELECT a.platform AS \"المنصة\", a.handle AS \"الحساب\",\n       q.content_ref AS \"المحتوى\", q.publish_mode AS \"النمط\",\n       q.published_at AS \"وقت النشر\", q.published_url AS \"الرابط\",\n       q.assigned_to AS \"نشره\"\nFROM governance.content_queue q\nJOIN governance.accounts a ON a.id = q.account_id\nWHERE q.status = 'published' AND q.published_at > now() - interval '14 days'\nORDER BY q.published_at DESC",
+          "viz": {},
+          "_why": "القيد published_needs_proof في القاعدة بيضمن إن كل صف هنا معاه رابط. الجدول ده إثبات لا ادّعاء."
+        }
+      ]
+    }
+  ]
+}
